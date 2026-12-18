@@ -1,28 +1,72 @@
-name: Token Audit
+name: MCP Token Audit
 on:
   workflow_dispatch:
-  pull_request:
-    types: [opened]
 jobs:
-  audit:
+  mcp-audit:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - name: Token scope check
+      - name: MCP tools with read-only GITHUB_TOKEN
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "=== Token scopes ==="
-          curl -sI -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/ | grep -i x-oauth-scopes || echo "No scopes header"
+          echo "=== 1. Initialize MCP ==="
+          INIT=$(curl -s -X POST -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            https://api.githubcopilot.com/mcp/ \
+            -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"actions-audit","version":"1.0"}},"id":1}')
+          echo "$INIT" | head -c 300
           echo ""
-          echo "=== Repo permissions ==="
-          curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/$GITHUB_REPOSITORY | jq ".permissions" || echo "No permissions"
+
+          echo "=== 2. List tools (default) ==="
+          TOOLS=$(curl -s -X POST -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            https://api.githubcopilot.com/mcp/ \
+            -d '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":2}')
+          echo "$TOOLS" | python3 -c "
+          import json,sys
+          text = sys.stdin.read()
+          for line in text.strip().split('\n'):
+            if line.startswith('data: '):
+              d = json.loads(line[6:])
+              tools = d.get('result',{}).get('tools',[])
+              print(f'Tool count: {len(tools)}')
+              write_tools = [t['name'] for t in tools if any(w in t['name'] for w in ['create','update','delete','push','merge','write','add','fork'])]
+              print(f'Write tools ({len(write_tools)}): {write_tools}')
+          " 2>/dev/null
+
           echo ""
-          echo "=== Can list other repos? ==="
-          curl -s -o /dev/null -w "Status: %{http_code}" -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/github/github-mcp-server
+          echo "=== 3. List tools (all toolsets) ==="
+          TOOLS_ALL=$(curl -s -X POST -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "X-MCP-Toolsets: all" \
+            https://api.githubcopilot.com/mcp/ \
+            -d '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":3}')
+          echo "$TOOLS_ALL" | python3 -c "
+          import json,sys
+          text = sys.stdin.read()
+          for line in text.strip().split('\n'):
+            if line.startswith('data: '):
+              d = json.loads(line[6:])
+              tools = d.get('result',{}).get('tools',[])
+              print(f'All toolsets count: {len(tools)}')
+              write_tools = [t['name'] for t in tools if any(w in t['name'] for w in ['create','update','delete','push','merge','write','add','fork'])]
+              print(f'Write tools ({len(write_tools)}): {write_tools}')
+          " 2>/dev/null
+
           echo ""
-          echo "=== User info ==="
-          curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/user | jq "{login, id, type}" || echo "No user info"
+          echo "=== 4. Try create_issue with read-only token ==="
+          ISSUE=$(curl -s -X POST -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            https://api.githubcopilot.com/mcp/ \
+            -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"create_issue","arguments":{"owner":"kh-bug-bounty","repo":"security-test","title":"token-audit-test","body":"test"}},"id":4}')
+          echo "$ISSUE" | head -c 500
+
           echo ""
-          echo "=== Can access MCP? ==="
-          curl -s -X POST -H "Content-Type: application/json" -H "Authorization: Bearer $GITHUB_TOKEN" https://api.githubcopilot.com/mcp/ -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}},"id":1}' | head -c 200
-          echo ""
+          echo "=== 5. Try push_files with read-only token ==="
+          PUSH=$(curl -s -X POST -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            https://api.githubcopilot.com/mcp/ \
+            -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"push_files","arguments":{"owner":"kh-bug-bounty","repo":"security-test","branch":"main","message":"audit","files":[{"path":"audit.txt","content":"test"}]}},"id":5}')
+          echo "$PUSH" | head -c 500
